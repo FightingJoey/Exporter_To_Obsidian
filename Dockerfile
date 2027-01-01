@@ -34,8 +34,9 @@ WORKDIR /app
 COPY --from=builder --chown=1000:1000 /app/main .
 COPY --from=builder --chown=1000:1000 /app/output /output
 
-# 复制.env文件并设置正确的权限
-COPY --chown=1000:1000 .env .env
+# 运行配置通过运行时环境变量注入（如 docker-compose 的 env_file / -e），
+# 镜像内不再打包 .env，避免把本地真实凭据打进镜像。
+# 见 .dockerignore（已排除 .env*）
 
 # 指定运行时用户/组（只能是数字）
 USER 1000:1000

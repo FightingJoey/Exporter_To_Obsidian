@@ -1,0 +1,24 @@
+# 版本控制与本地工具目录
+.git
+.gitignore
+.workbuddy
+.vscode
+.idea
+
+# 本地环境文件：真实凭据不得进入构建上下文与镜像
+.env
+.env.*
+.env*
+
+# 本地导出数据目录（容器内由 /output 挂载提供）
+output/
+
+# 文档与需求说明
+docs/
+*.md
+
+# 系统与编辑器杂项
+.DS_Store
+**/.DS_Store
+**/._*
+*.swp
