@@ -1,16 +1,30 @@
 version: '3.8'
 
 services:
-  exporter-to-obsidian:
-    image: exporter-to-obsidian:latest
-    container_name: exporter-to-obsidian
-    volumes:
-      - ./output:/output
+  exporter_to_obsidian:
+    container_name: exporter_to_obsidian
+    image: registry.cn-hangzhou.aliyuncs.com/devqiaoyu/exporter_to_obsidian:release-v1.3
+    restart: unless-stopped
     env_file:
       - .env.production
-    restart: unless-stopped
+    volumes:
+      - ./output:/output
+    # 设备（玩客云 192.168.123.16）部署时把 volumes 改为：
+    #   - /mnt/disk/data/Documents/Note:/output
+    # 并且容器必须能访问 MEMOS_BASE_URL（不要使用 ZeroTier IP 10.191.147.1）。
+    # 若容器无法直连宿主机局域网 IP，可启用下面这行并把 MEMOS_BASE_URL 改为 http://host.docker.internal:5230
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
 
 # 使用说明：
-# 1. 准备 .env.production 文件，包含必要的环境变量
-# 2. 运行: docker-compose up -d
-# 3. 输出文件将保存在 ./output 目录中
+# 1. 在 compose 同目录准备 .env.production（权限 600，不要提交到仓库），关键变量：
+#      OUTPUT_DIR=/output
+#      MEMOS_DIR=9.Archive/Memos
+#      MEMOS_BASE_URL=http://192.168.123.16:5230
+#      MEMOS_TOKEN=<在 Memos「设置 → Access Tokens」创建的 memos_pat_...>
+#      TZ=Asia/Shanghai
+#      MEMOS_DOWNLOAD_ATTACHMENTS=false
+#    其余变量见 env.example。
+# 2. 启动：docker-compose up -d
+# 3. 回滚：把 image 改回 registry.cn-hangzhou.aliyuncs.com/devqiaoyu/exporter_to_obsidian:release-v1.2
+#    后重新执行 docker-compose up -d（新旧版本输出文件互相兼容，无需回滚 Obsidian 文件）。

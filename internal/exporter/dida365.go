@@ -2,15 +2,21 @@ package exporter
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 	"regexp"
 
 	"exporter-to-obsidian/internal/types"
 	"exporter-to-obsidian/internal/utils"
 )
+
+// taskIDFileRe 匹配 Tasks/Notes/Columns 目录里以 24 位 hex ID 命名的 .md 文件
+var taskIDFileRe = regexp.MustCompile(`^[0-9a-fA-F]{24}\.md$`)
 
 // Dida365Exporter 滴答清单导出器
 type Dida365Exporter struct {
@@ -239,6 +245,191 @@ func (e *Dida365Exporter) ExportProjectTasks() error {
 
 	fmt.Println("已创建统一项目索引文件: TasksInbox.md")
 	return nil
+}
+
+// CleanupDeletedItems 删除滴答清单中已不存在的本地 .md 文件
+//
+// 处理目录：Tasks/、Notes/、Columns/。文件名必须形如 <24hex>.md。
+//
+// Tasks/ 采用保守策略以避免误删历史已完成任务：
+//   - 文件 ID 在 todoTasks ∪ completedTasks 中 → 保留；
+//   - 文件 front matter status == 0（待办）→ 删除；
+//   - 文件 front matter status == 2（已完成）且 completed_time 落在
+//     [completedStart, completedEnd] 内 → 删除；
+//   - status == 2 且 completed_time 在窗口之外（本次未拉取，无法判定）→ 保留；
+//   - 其他无法解析的情况 → 保留（安全兜底）。
+//
+// Notes/、Columns/ 直接按 ID 差集删除（API 返回的是全集）。
+func (e *Dida365Exporter) CleanupDeletedItems(completedStart, completedEnd time.Time) error {
+	todoIDs := idSetFromTasks(e.todoTasks)
+	doneIDs := idSetFromTasks(e.completedTasks)
+	noteIDs := idSetFromTasks(e.notes)
+	columnIDs := idSetFromColumns(e.all_columns)
+
+	currentTaskIDs := make(map[string]struct{}, len(todoIDs)+len(doneIDs))
+	for id := range todoIDs {
+		currentTaskIDs[id] = struct{}{}
+	}
+	for id := range doneIDs {
+		currentTaskIDs[id] = struct{}{}
+	}
+
+	deletedTasks, err := e.cleanupTasksDir(e.tasksDir, currentTaskIDs, completedStart, completedEnd)
+	if err != nil {
+		return fmt.Errorf("清理任务目录失败: %v", err)
+	}
+
+	deletedNotes, err := e.cleanupByIDSet(e.notesDir, noteIDs)
+	if err != nil {
+		return fmt.Errorf("清理笔记目录失败: %v", err)
+	}
+
+	deletedColumns, err := e.cleanupByIDSet(e.columnsDir, columnIDs)
+	if err != nil {
+		return fmt.Errorf("清理分组目录失败: %v", err)
+	}
+
+	log.Printf("清理完成: 任务 %d, 笔记 %d, 分组 %d", deletedTasks, deletedNotes, deletedColumns)
+	return nil
+}
+
+// cleanupTasksDir 处理 Tasks/ 目录的保守删除规则
+func (e *Dida365Exporter) cleanupTasksDir(dir string, currentIDs map[string]struct{}, windowStart, windowEnd time.Time) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+
+	deleted := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !isTaskIDFile(name) {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".md")
+		if _, ok := currentIDs[id]; ok {
+			continue
+		}
+
+		fullPath := filepath.Join(dir, name)
+		shouldDelete, reason := e.shouldDeleteTaskFile(fullPath, windowStart, windowEnd)
+		if !shouldDelete {
+			continue
+		}
+
+		if err := os.Remove(fullPath); err != nil {
+			log.Printf("删除文件失败 %s: %v", fullPath, err)
+			continue
+		}
+		deleted++
+		log.Printf("已删除滴答清单中已删除的任务文件: %s (%s)", name, reason)
+	}
+	return deleted, nil
+}
+
+// shouldDeleteTaskFile 根据文件 front matter 判定是否可安全删除任务文件
+func (e *Dida365Exporter) shouldDeleteTaskFile(path string, windowStart, windowEnd time.Time) (bool, string) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return false, ""
+	}
+
+	statusStr := utils.ExtractFrontMatterField(string(content), "status")
+	if statusStr == "" {
+		return false, ""
+	}
+	status, err := strconv.Atoi(statusStr)
+	if err != nil {
+		return false, ""
+	}
+
+	switch status {
+	case 0:
+		return true, "待办任务已不存在"
+	case 2:
+		completedTimeStr := utils.ExtractFrontMatterField(string(content), "completed_time")
+		if completedTimeStr == "" {
+			return false, ""
+		}
+		t := utils.ParseDateTime(completedTimeStr)
+		if t == nil {
+			return false, ""
+		}
+		if !t.Before(windowStart) && !t.After(windowEnd) {
+			return true, "本月已完成任务已不存在"
+		}
+		return false, ""
+	default:
+		return false, ""
+	}
+}
+
+// cleanupByIDSet 对指定目录按 ID 差集直接删除（适用于 Notes/、Columns/）
+func (e *Dida365Exporter) cleanupByIDSet(dir string, validIDs map[string]struct{}) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+
+	deleted := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !isTaskIDFile(name) {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".md")
+		if _, ok := validIDs[id]; ok {
+			continue
+		}
+
+		fullPath := filepath.Join(dir, name)
+		if err := os.Remove(fullPath); err != nil {
+			log.Printf("删除文件失败 %s: %v", fullPath, err)
+			continue
+		}
+		deleted++
+		log.Printf("已删除滴答清单中已删除的文件: %s", fullPath)
+	}
+	return deleted, nil
+}
+
+// isTaskIDFile 判定文件名是否符合 <24hex>.md 命名规则
+func isTaskIDFile(name string) bool {
+	return taskIDFileRe.MatchString(name)
+}
+
+// idSetFromTasks 提取任务 ID 集合
+func idSetFromTasks(tasks []types.Task) map[string]struct{} {
+	set := make(map[string]struct{}, len(tasks))
+	for _, t := range tasks {
+		if t.ID != nil && *t.ID != "" {
+			set[*t.ID] = struct{}{}
+		}
+	}
+	return set
+}
+
+// idSetFromColumns 提取分组 ID 集合
+func idSetFromColumns(columns []types.Column) map[string]struct{} {
+	set := make(map[string]struct{}, len(columns))
+	for _, c := range columns {
+		if c.ID != nil && *c.ID != "" {
+			set[*c.ID] = struct{}{}
+		}
+	}
+	return set
 }
 
 // getProjectTasks 获取指定项目的任务

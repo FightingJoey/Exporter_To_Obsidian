@@ -127,26 +127,33 @@ type Habit struct {
 	Style           *int     `json:"style,omitempty"`
 }
 
-// MemosResource 表示Memos资源
-type MemosResource struct {
-	Name         *string `json:"name,omitempty"`
-	ExternalLink *string `json:"externalLink,omitempty"`
-	Type         *string `json:"type,omitempty"`
-	UID          *string `json:"uid,omitempty"`
-	ID           *int64  `json:"id,omitempty"` // 修改：从 *string 改为 *int64 以支持数字ID
-	Filename     *string `json:"filename,omitempty"`
-	Size         *int64  `json:"size,omitempty"`
+// MemosAttachment 表示 Memos 26.x 附件元数据
+type MemosAttachment struct {
+	Name     string `json:"name"`
+	Filename string `json:"filename"`
+	Type     string `json:"type"`
+	Size     string `json:"size"`
 }
 
-// MemosRecord 表示Memos记录
-type MemosRecord struct {
-	RowStatus    *string         `json:"rowStatus,omitempty"`
-	UpdatedTs    *int64          `json:"updatedTs,omitempty"`
-	CreatedTs    *int64          `json:"createdTs,omitempty"`
-	CreatedAt    *string         `json:"createdAt,omitempty"`
-	UpdatedAt    *string         `json:"updatedAt,omitempty"`
-	Content      *string         `json:"content,omitempty"`
-	ResourceList []MemosResource `json:"resourceList,omitempty"`
+// Memos 表示 Memos 26.x 的一条记录（/api/memos 返回结构）
+type Memos struct {
+	Name        string            `json:"name"`
+	Creator     string            `json:"creator"`
+	Content     string            `json:"content"`
+	Visibility  string            `json:"visibility"`
+	State       string            `json:"state"`
+	Pinned      bool              `json:"pinned"`
+	Parent      string            `json:"parent"`
+	Attachments []MemosAttachment `json:"attachments"`
+	Tags        []string          `json:"tags"`
+	CreateTime  string            `json:"createTime"`
+	UpdateTime  string            `json:"updateTime"`
+}
+
+// MemosListResponse 表示 GET /api/memos 的响应结构
+type MemosListResponse struct {
+	Memos         []Memos `json:"memos"`
+	NextPageToken string  `json:"nextPageToken"`
 }
 
 // HabitCheckin 表示习惯打卡记录
