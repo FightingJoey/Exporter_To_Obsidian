@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time" // 新增：用于时间处理
 
@@ -13,6 +14,25 @@ import (
 	"github.com/go-resty/resty/v2"
 	"github.com/joho/godotenv"
 )
+
+// defaultDida365DeviceVersion 是随 x-device 请求头上报的网页客户端版本号。
+// 滴答服务端会拒绝过旧的客户端版本（登录返回 HTTP 500 need_upgrade_client），
+// 2026-11 起最低要求已提升到 8240；可用环境变量 DIDA365_DEVICE_VERSION 覆盖。
+const defaultDida365DeviceVersion = 8240
+
+// dida365DeviceVersion 返回本次请求使用的 x-device 版本号
+func dida365DeviceVersion() int {
+	raw := strings.TrimSpace(os.Getenv("DIDA365_DEVICE_VERSION"))
+	if raw == "" {
+		return defaultDida365DeviceVersion
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		fmt.Printf("[WARN] DIDA365_DEVICE_VERSION=%q 无效，使用默认值 %d\n", raw, defaultDida365DeviceVersion)
+		return defaultDida365DeviceVersion
+	}
+	return v
+}
 
 // Dida365Client 滴答清单API客户端
 type Dida365Client struct {
@@ -49,9 +69,13 @@ func NewDida365Client(username, password string) (*Dida365Client, error) {
 	}
 
 	// 设置默认请求头
+	deviceHeader := fmt.Sprintf(
+		`{"platform":"web","os":"Windows 11","device":"Chrome 131.0.0.0","name":"","version":%d,"id":"674ea3c2a4f37a3f2c9b42d8","channel":"website","campaign":"","websocket":"67e7de9bf92b296c741567e0"}`,
+		dida365DeviceVersion(),
+	)
 	client.client.SetHeaders(map[string]string{
 		"user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-		"x-device":   `{"platform":"web","os":"Windows 11","device":"Chrome 131.0.0.0","name":"","version":6246,"id":"674ea3c2a4f37a3f2c9b42d8","channel":"website","campaign":"","websocket":"67e7de9bf92b296c741567e0"}`,
+		"x-device":   deviceHeader,
 	})
 
 	// 尝试从环境变量加载token和上次登录时间
